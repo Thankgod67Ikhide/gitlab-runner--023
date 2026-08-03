@@ -1,0 +1,114 @@
+//go:build !integration
+
+package gcp_secret_manager
+
+import (
+	"testing"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/mock"
+
+	"gitlab.com/gitlab-org/gitlab-runner/common/spec"
+	"gitlab.com/gitlab-org/gitlab-runner/helpers/secrets"
+)
+
+func TestResolver_Name(t *testing.T) {
+	r := newResolver(spec.Secret{})
+	assert.Equal(t, resolverName, r.Name())
+}
+
+func TestResolver_IsSupported(t *testing.T) {
+	tests := map[string]struct {
+		secret        spec.Secret
+		expectedVault bool
+	}{
+		"supported resolver": {
+			secret: spec.Secret{
+				GCPSecretManager: &spec.GCPSecretManagerSecret{},
+			},
+			expectedVault: true,
+		},
+		"unsupported resolver": {
+			secret: spec.Secret{
+				Vault: &spec.VaultSecret{},
+			},
+			expectedVault: false,
+		},
+		"no resolver": {
+			secret:        spec.Secret{},
+			expectedVault: false,
+		},
+	}
+
+	for tn, tt := range tests {
+		t.Run(tn, func(t *testing.T) {
+			r := newResolver(tt.secret)
+			assert.Equal(t, tt.expectedVault, r.IsSupported())
+		})
+	}
+}
+
+func TestResolver_Resolve(t *testing.T) {
+	secret := spec.Secret{
+		GCPSecretManager: &spec.GCPSecretManagerSecret{
+			Server: spec.GCPSecretManagerServer{
+				WorkloadIdentityFederationPoolId:     "",
+				WorkloadIdentityFederationProviderID: "",
+				JWT:                                  "",
+			},
+		},
+	}
+
+	tests := map[string]struct {
+		secret        spec.Secret
+		setupMock     func(c *mockClient)
+		expectedValue string
+		expectedError error
+	}{
+		"error on support detection": {
+			expectedError: new(secrets.ResolvingUnsupportedSecretError),
+		},
+		"error on accessing secret": {
+			secret: secret,
+			setupMock: func(c *mockClient) {
+				c.On("GetSecret", mock.Anything, secret.GCPSecretManager).
+					Return("", assert.AnError).
+					Once()
+			},
+			expectedError: assert.AnError,
+		},
+		"secret resolved successfully": {
+			secret: secret,
+			setupMock: func(c *mockClient) {
+				c.On("GetSecret", mock.Anything, secret.GCPSecretManager).
+					Return("p@assword", nil).
+					Once()
+			},
+			expectedValue: "p@assword",
+		},
+	}
+
+	for tn, tt := range tests {
+		t.Run(tn, func(t *testing.T) {
+			clientMock := newMockClient(t)
+			if tt.setupMock != nil {
+				tt.setupMock(clientMock)
+			}
+
+			r := &resolver{
+				secret: tt.secret,
+				client: clientMock,
+			}
+
+			value, err := r.Resolve()
+
+			if tt.expectedError != nil {
+				assert.ErrorAs(t, err, &tt.expectedError)
+				return
+			}
+
+			assert.NoError(t, err)
+			assert.Equal(t, tt.expectedValue, value)
+		})
+	}
+}
